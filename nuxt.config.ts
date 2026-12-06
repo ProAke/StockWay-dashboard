@@ -4,6 +4,8 @@ export default defineNuxtConfig({
   devtools: { enabled: false },
   ssr: true,
   css: ['~/assets/css/main.css'],
+  // ปิด app manifest: เลี่ยง dev pre-transform error `#app-manifest` และไม่จำเป็นสำหรับแอปนี้
+  experimental: { appManifest: false },
   app: {
     head: {
       title: 'StockWay — คลังอัจฉริยะด้วยสมองเพชร',
