@@ -1,0 +1,18 @@
+# dependencies
+node_modules
+
+# Nuxt build output
+.nuxt
+.output
+.data
+dist
+
+# logs / OS
+*.log
+.DS_Store
+Thumbs.db
+
+# env
+.env
+.env.*
+!.env.example
