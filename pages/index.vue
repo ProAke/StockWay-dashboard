@@ -1,269 +1,553 @@
 <script setup lang="ts">
-import type { BrainLobe, ActivityEntry } from '#shared/types'
+import type { ItemView } from '#shared/types'
 
-useHead({ title: 'StockWay — แดชบอร์ดคลังของอัจฉริยะ' })
+useHead({
+  title: 'StockWay — พูดแล้วจำ',
+  meta: [{ name: 'description', content: 'ถ่ายรูป พูดว่าคืออะไร สมองเก็บเข้าคลังให้ทันที' }],
+})
 
-const { items, loaded, refresh } = useInventory()
+const { items, refresh, pending, online } = useInventory()
+
+// โหลดผ่าน useAsyncData → SSR มีข้อมูลตั้งแต่เรนเดอร์แรก
+const { data: ssrItems } = await useAsyncData('chat-items', () => $fetch<{ items: ItemView[] }>('/api/items'))
+if (ssrItems.value?.items?.length && !items.value.length) items.value = ssrItems.value.items
+const { listening, interim, supported: voiceSupported, error: voiceError, listen, stop } = useVoice()
 const { connected } = useRealtime()
 
-const query = ref('')
+// ── สถานะหน้าจอ ────────────────────────────────────────────
+interface Msg {
+  id: string
+  role: 'user' | 'brain'
+  text: string
+  photo?: string
+  items?: ItemView[]
+  chips?: { label: string; value: string }[]
+  at: string
+}
 
-// ใช้ useAsyncData โดยตรง → ค่าถูก serialize/hydrate ให้อัตโนมัติ ไม่เกิด hydration mismatch
-const { data: brainStatus, refresh: refreshBrains } = await useAsyncData('brain-status', () =>
-  $fetch<{ brains: BrainLobe[]; activity: ActivityEntry[] }>('/api/brain/status')
-)
-const brains = computed(() => brainStatus.value?.brains ?? [])
+const router = useRouter()
+const messages = ref<Msg[]>([])
+const input = ref('')
+const photo = ref('')
+const busy = ref(false)
+const textInput = ref<HTMLInputElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const scroller = ref<HTMLElement | null>(null)
 
-// activity เป็น ref ธรรมดาเริ่มจาก payload ของ SSR แล้วอัปเดตสดผ่าน SSE
-const activity = ref<ActivityEntry[]>(brainStatus.value?.activity ?? [])
-watch(brainStatus, (v) => {
-  if (v?.activity?.length) activity.value = v.activity
+const route = useRoute()
+const uid = () => Math.random().toString(36).slice(2)
+
+function push(msg: Omit<Msg, 'id' | 'at'>) {
+  messages.value.push({ ...msg, id: uid(), at: new Date().toISOString() })
+  nextTick(scrollDown)
+}
+
+function scrollDown() {
+  nextTick(() => {
+    scroller.value?.scrollTo({ top: scroller.value.scrollHeight, behavior: 'smooth' })
+  })
+}
+
+// ── เริ่มต้น: ทักทาย + บอกสถานะคลัง ────────────────────────
+// สร้างข้อความทักทายทันที (ไม่รอ onMounted) → SSR + client ตรงกัน
+function greeting(): string {
+  return items.value.length
+    ? `สวัสดีครับอาจารย์ 🙏 คลังมี ${items.value.length} รายการแล้ว\nถ่ายรูปแล้วพูดว่าคืออะไร ผมจะเก็บให้ทันที — หรือถามอะไรก็ได้`
+    : 'สวัสดีครับอาจารย์ 🙏 เริ่มจากถ่ายรูปของ แล้วพูดว่ามันคืออะไร ผมจะเก็บเข้าคลังให้เลย'
+}
+
+messages.value.push({
+  role: 'brain',
+  text: greeting(),
+  id: 'greet',
+  at: new Date().toISOString(),
+  chips: [
+    { label: '📦 มีกล่องอะไรบ้าง', value: 'มีกล่องอะไรบ้าง' },
+    { label: '⏰ อะไรใกล้หมดอายุ', value: 'อะไรใกล้หมดอายุ' },
+  ],
 })
 
-await refresh()
+onMounted(async () => {
+  if (!items.value.length) await refresh().catch(() => undefined)
+  greetBacklog()
 
-const { on } = useRealtime()
-on('activity', ({ data }) => {
-  activity.value = [data.entry, ...activity.value].slice(0, 30)
-})
-on('item:created', (msg) => {
-  // แทรกรายการใหม่จาก payload ของ SSE ทันที + รีเฟรชสถานะสมอง
-  const view = msg.data?.item
-  if (view && !items.value.some((i) => i.id === view.id)) items.value.unshift(view)
-  refreshBrains()
-})
-on('item:updated', (msg) => {
-  const view = msg.data?.item
-  const idx = items.value.findIndex((i) => i.id === view?.id)
-  if (idx >= 0) items.value[idx] = view
-  refreshBrains()
-})
-on('item:deleted', ({ data }) => {
-  items.value = items.value.filter((i) => i.id !== data.id)
-  refreshBrains()
+  // ถ้ามาจากปุ่มถ่ายรูปเดิม → เปิดกล้องให้เลย
+  if (route.query.camera === '1') {
+    router.replace({ path: '/', query: {} })
+    openCamera()
+  }
+
+  // ถ้ามาจากการแตะกล่องในหน้า /boxes ให้ถามต่อทันที
+  const ask = route.query.ask
+  if (typeof ask === 'string' && ask.trim()) {
+    router.replace({ path: '/', query: {} })
+    send(ask)
+  }
 })
 
-// ── สถิติรวม ─────────────────────────────────────────────
-const totalItems = computed(() => items.value.length)
-const totalUnits = computed(() => items.value.reduce((s, i) => s + i.quantity, 0))
-const avgFreshness = computed(() =>
-  items.value.length ? Math.round(items.value.reduce((s, i) => s + i.freshness, 0) / items.value.length) : 0
-)
-const expiringSoon = computed(() =>
-  items.value.filter((i) => i.status === 'expiring' || i.status === 'expired')
-)
-const warehouses = computed(() => [...new Set(items.value.map((i) => i.location.warehouse))])
-const warehouseCounts = computed(() =>
-  warehouses.value.map((w) => ({
-    name: w,
-    count: items.value.filter((i) => i.location.warehouse === w).length,
-    avg: (() => {
-      const list = items.value.filter((i) => i.location.warehouse === w)
-      return list.length ? Math.round(list.reduce((s, i) => s + i.freshness, 0) / list.length) : 0
-    })(),
-  }))
-)
-
-const recent = computed(() =>
-  items.value.filter((i) => !query.value || i.name.includes(query.value)).slice(0, 8)
-)
-
-// ── ถามสมองเพชร ──────────────────────────────────────────
-const question = ref('')
-const asking = ref(false)
-const answer = ref<{ answer: string; facts: string[] } | null>(null)
-async function ask() {
-  if (!question.value.trim()) return
-  asking.value = true
-  try {
-    answer.value = await $fetch('/api/brain/ask', { method: 'POST', body: { question: question.value } })
-  } finally {
-    asking.value = false
+function greetBacklog() {
+  // รายการที่บันทึกตอนออฟไลน์และยังไม่ได้ซิงก์
+  if (pending.value.length) {
+    push({
+      role: 'brain',
+      text: `มี ${pending.value.length} รายการที่บันทึกไว้ออฟไลน์ — จะซิงก์อัตโนมัติเมื่อมีเน็ตครับ`,
+    })
   }
 }
 
+// ── ส่งข้อความ (พิมพ์ หรือ จากเสียง) ───────────────────────
+async function send(text?: string) {
+  const content = (text ?? input.value).trim()
+  if (!content && !photo.value) return
+  if (busy.value) return
 
-function timeAgo(iso: string) {
-  const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000)
-  if (s < 60) return 'เมื่อสักครู่'
-  if (s < 3600) return `${Math.floor(s / 60)} นาทีที่แล้ว`
-  if (s < 86400) return `${Math.floor(s / 3600)} ชม.ที่แล้ว`
-  return `${Math.floor(s / 86400)} วันที่แล้ว`
+  const photoToSend = photo.value
+  photo.value = ''
+  if (!text) input.value = ''
+
+  push({ role: 'user', text: content || '📷 (รูปนี้คืออะไร?)', photo: photoToSend || undefined })
+  busy.value = true
+
+  try {
+    const res = await $fetch<{
+      intent: string
+      message: string
+      items?: ItemView[]
+      created?: ItemView
+      chips?: { label: string; value: string }[]
+    }>('/api/brain/converse', {
+      method: 'POST',
+      body: { text: content, photo: photoToSend },
+    })
+
+    push({
+      role: 'brain',
+      text: res.message,
+      items: res.items?.slice(0, 6),
+      chips: res.chips,
+    })
+
+    // อัปเดตคลังให้ตรงทันที
+    refresh().catch(() => undefined)
+  } catch (e: any) {
+    push({
+      role: 'brain',
+      text: 'ขอโทษครับ ตอนนี้ติดต่อสมองไม่ได้ — ' + (online.value ? 'ลองอีกครั้งนะครับ' : 'ออฟไลน์อยู่ จะบันทึกไว้ก่อน'),
+    })
+  } finally {
+    busy.value = false
+    await nextTick()
+    textInput.value?.focus()
+  }
 }
+
+// ── 🎤 พูด ─────────────────────────────────────────────────
+function toggleMic() {
+  if (listening.value) {
+    stop()
+    return
+  }
+  listen((text) => {
+    if (text) send(text)
+  })
+}
+
+// ── 📷 ถ่ายรูป ────────────────────────────────────────────
+const cameraOn = ref(false)
+const stream = ref<MediaStream | null>(null)
+const videoEl = ref<HTMLVideoElement | null>(null)
+const err = ref('')
+
+async function openCamera() {
+  err.value = ''
+  if (!navigator.mediaDevices?.getUserMedia) {
+    fileInput.value?.click()
+    return
+  }
+  const attempts: MediaStreamConstraints[] = [
+    { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } }, audio: false },
+    { video: { facingMode: 'environment' }, audio: false },
+    { video: true, audio: false },
+  ]
+  for (const c of attempts) {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia(c)
+      stream.value = s
+      cameraOn.value = true
+      await nextTick()
+      if (videoEl.value) {
+        videoEl.value.srcObject = s
+        await videoEl.value.play()
+      }
+      return
+    } catch {
+      /* ลองอันถัดไป */
+    }
+  }
+  err.value = 'เปิดกล้องไม่ได้ — ใช้อัปโหลดรูปแทนได้'
+  fileInput.value?.click()
+}
+
+function closeCamera() {
+  stream.value?.getTracks().forEach((t) => t.stop())
+  stream.value = null
+  cameraOn.value = false
+}
+
+function shrink(dataUrl: string, maxW = 760): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image()
+    img.onload = () => {
+      const scale = Math.min(1, maxW / img.width)
+      const c = document.createElement('canvas')
+      c.width = Math.round(img.width * scale)
+      c.height = Math.round(img.height * scale)
+      c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
+      resolve(c.toDataURL('image/jpeg', 0.72))
+    }
+    img.onerror = () => resolve(dataUrl)
+    img.src = dataUrl
+  })
+}
+
+async function capture() {
+  if (!videoEl.value) return
+  const v = videoEl.value
+  const c = document.createElement('canvas')
+  c.width = v.videoWidth
+  c.height = v.videoHeight
+  c.getContext('2d')!.drawImage(v, 0, 0)
+  photo.value = await shrink(c.toDataURL('image/jpeg', 0.85))
+  closeCamera()
+  await nextTick()
+  textInput.value?.focus()
+}
+
+async function onFile(e: Event) {
+  const f = (e.target as HTMLInputElement).files?.[0]
+  if (!f) return
+  const reader = new FileReader()
+  reader.onload = async () => {
+    photo.value = await shrink(String(reader.result))
+    ;(e.target as HTMLInputElement).value = ''
+    await nextTick()
+    textInput.value?.focus()
+  }
+  reader.readAsDataURL(f)
+}
+
+// ── ถามเร็ว ────────────────────────────────────────────────
+const quick = [
+  { icon: '📦', label: 'กล่อง', text: 'มีกล่องอะไรบ้าง' },
+  { icon: '⏰', label: 'หมดอายุ', text: 'อะไรใกล้หมดอายุ' },
+  { icon: '🔍', label: 'หาของ', text: '' },
+]
+
+const expiringCount = computed(
+  () => items.value.filter((i) => i.status === 'expiring' || i.status === 'expired').length
+)
+
+onBeforeUnmount(closeCamera)
 </script>
 
 <template>
-  <div>
-    <header class="row-between" style="margin-bottom:22px; flex-wrap:wrap; gap:14px">
-      <div>
-        <h1 class="page-title">แดชบอร์ดคลังของ</h1>
-        <p class="muted" style="margin:4px 0 0">
-          ภาพรวมทั้ง {{ warehouses.length }} คลัง · อัปเดต real-time
-          <span v-if="connected" style="color:var(--emerald)">● live</span>
-        </p>
+  <div class="chat">
+    <!-- แถบบน -->
+    <header class="chat-head">
+      <div class="row" style="gap:10px">
+        <div class="avatar">💎</div>
+        <div>
+          <div style="font-weight:800; font-size:15px">สมองเพชร</div>
+          <div class="small" style="color:var(--emerald); display:flex; align-items:center; gap:5px">
+            <span class="live-dot" :class="{ off: !connected }" />
+            {{ online ? 'พร้อมรับคำสั่ง' : 'ออฟไลน์' }}
+          </div>
+        </div>
       </div>
-      <div class="row">
-        <NuxtLink to="/capture" class="btn btn-primary">📸 ถ่ายรูปเข้าคลัง</NuxtLink>
-        <NuxtLink to="/brain" class="btn">💎 สถานะสมอง</NuxtLink>
+      <div class="row" style="gap:6px">
+        <span class="chip">{{ items.length }} รายการ</span>
+        <span v-if="expiringCount" class="chip" style="color:var(--orange); border-color:#7c2d12">
+          ⏰ {{ expiringCount }}
+        </span>
       </div>
     </header>
 
-    <!-- แจ้งเตือนของใกล้หมดอายุ -->
-    <div v-if="expiringSoon.length" class="alert-card">
-      <div class="row" style="align-items:flex-start; gap:10px">
-        <span style="font-size:20px">⏰</span>
-        <div style="flex:1">
-          <div style="font-weight:800; font-size:14px">ต้องจัดการ {{ expiringSoon.length }} รายการ</div>
-          <div class="small" style="color:#fdba74">
-            {{ expiringSoon.slice(0, 3).map((i) => i.name).join(' · ') }}{{ expiringSoon.length > 3 ? ` และอีก ${expiringSoon.length - 3}` : '' }}
+    <!-- บทสนทนา -->
+    <main ref="scroller" class="chat-body">
+      <div v-for="m in messages" :key="m.id" class="bubble-row" :class="m.role">
+        <div v-if="m.role === 'brain'" class="mini-avatar">💎</div>
+        <div class="bubble" :class="m.role">
+          <img v-if="m.photo" :src="m.photo" class="bubble-photo" alt="รูปของ" />
+          <div style="white-space:pre-wrap">{{ m.text }}</div>
+
+          <div v-if="m.items?.length" class="bubble-items">
+            <NuxtLink
+              v-for="it in m.items"
+              :key="it.id"
+              :to="`/item/${it.id}`"
+              class="bi"
+            >
+              <img v-if="it.photo" :src="it.photo" class="bi-photo" alt="" />
+              <span v-else class="bi-photo bi-empty">📦</span>
+              <span class="bi-text">
+                <b>{{ it.name }}</b>
+                <small>{{ it.location.box }} · {{ it.freshness }}%</small>
+              </span>
+            </NuxtLink>
+          </div>
+
+          <div v-if="m.chips?.length" class="chips">
+            <button v-for="c in m.chips" :key="c.value" class="chip-btn" @click="send(c.value)">
+              {{ c.label }}
+            </button>
           </div>
         </div>
-        <NuxtLink to="/inventory?status=expiring" class="btn small alert-btn">ดูทั้งหมด</NuxtLink>
+      </div>
+
+      <!-- กำลังฟัง -->
+      <div v-if="listening" class="bubble-row brain">
+        <div class="mini-avatar">💎</div>
+        <div class="bubble brain listening">
+          <span class="wave"><i /><i /><i /><i /></span>
+          <span>{{ interim || 'กำลังฟัง… พูดได้เลยครับ' }}</span>
+        </div>
+      </div>
+
+      <div v-if="busy" class="bubble-row brain">
+        <div class="mini-avatar">💎</div>
+        <div class="bubble brain"><span class="typing"><i /><i /><i /></span></div>
+      </div>
+    </main>
+
+    <!-- กล้อง (overlay) -->
+    <div v-if="cameraOn" class="camera-overlay">
+      <video ref="videoEl" class="camera-video" playsinline autoplay muted />
+      <div class="camera-ui">
+        <button class="cam-close" @click="closeCamera">✕</button>
+        <button class="shutter" aria-label="ถ่ายรูป" @click="capture"><span /></button>
+        <div class="cam-hint">ถ่ายรูปของ แล้วพูดว่าคืออะไร</div>
       </div>
     </div>
 
-    <!-- Stats -->
-    <div class="grid grid-4 stats" style="margin-bottom:18px">
-      <StatCard icon="📦" label="รายการทั้งหมด" :value="totalItems" :sub="`${totalUnits} ชิ้นรวม`" />
-      <StatCard icon="🌱" label="ความสดเฉลี่ย" :value="`${avgFreshness}%`" sub="ใหม่ = 100%" />
-      <StatCard icon="⏰" label="ใกล้/หมดอายุ" :value="expiringSoon.length" sub="ต้องจัดการ" accent="#f87171" />
-      <StatCard icon="🗄️" label="คลัง/สถานที่" :value="warehouses.length" sub="บ้าน · ออฟฟิศ · คลังสินค้า" />
+    <!-- รูปที่รอส่ง -->
+    <div v-if="photo" class="photo-preview">
+      <img :src="photo" alt="รูปที่ถ่าย" />
+      <div class="pp-info">
+        <div style="font-weight:700; font-size:13px">📷 ถ่ายแล้ว</div>
+        <div class="small muted">พูดหรือพิมพ์ว่าคืออะไร</div>
+      </div>
+      <button class="btn small" @click="photo = ''">✕</button>
     </div>
 
-    <div class="layout">
-      <div>
-        <!-- Brain lobes -->
-        <section class="card" style="margin-bottom:18px">
-          <div class="row-between" style="margin-bottom:14px">
-            <h2 class="section-title">💎 สมองเพชร — Multi-Brain</h2>
-            <NuxtLink to="/brain" class="small">ดูทั้งหมด →</NuxtLink>
-          </div>
-          <div class="brains">
-            <div v-for="b in brains" :key="b.id" class="brain-tile" :style="{ borderColor: b.status === 'online' ? b.color : 'var(--border)' }">
-              <div class="brain-emoji">{{ b.emoji }}</div>
-              <div class="brain-short">{{ b.shortLabel }}</div>
-              <div class="brain-stat faint">{{ b.stat }}</div>
-              <span class="live-dot" :style="{ background: b.color }" />
-            </div>
-          </div>
-        </section>
+    <p v-if="voiceError" class="small" style="color:var(--orange); padding:0 16px 6px; margin:0">{{ voiceError }}</p>
+    <p v-if="err" class="small" style="color:var(--red); padding:0 16px 6px; margin:0">{{ err }}</p>
 
-        <!-- Warehouse breakdown -->
-        <section class="card" style="margin-bottom:18px">
-          <h2 class="section-title" style="margin-bottom:14px">🗄️ ตามสถานที่เก็บ</h2>
-          <div v-for="w in warehouseCounts" :key="w.name" class="wh-row">
-            <div style="min-width:110px; font-weight:700">{{ w.name }}</div>
-            <div class="progress-track" style="flex:1">
-              <div class="progress-fill" :style="{ width: `${(w.count / Math.max(1, totalItems)) * 100}%`, background: w.avg >= 70 ? 'var(--emerald)' : w.avg >= 40 ? 'var(--amber)' : 'var(--orange)' }" />
-            </div>
-            <div class="small muted" style="width:110px; text-align:right">{{ w.count }} รายการ · {{ w.avg }}%</div>
-          </div>
-        </section>
+    <!-- แถบพิมพ์ -->
+    <footer class="composer">
+      <button class="round-btn" title="ถ่ายรูป" @click="openCamera">📷</button>
+      <input
+        ref="fileInput"
+        type="file"
+        accept="image/*"
+        capture="environment"
+        style="display:none"
+        @change="onFile"
+      />
+      <input
+        ref="textInput"
+        v-model="input"
+        class="chat-input"
+        :placeholder="photo ? 'พูดว่าคืออะไร…' : 'พูดหรือพิมพ์… เช่น เสื้อแดงอยู่ในกล่อง 3'"
+        @keyup.enter="send()"
+      />
+      <button
+        class="round-btn mic"
+        :class="{ active: listening }"
+        :title="voiceSupported ? 'พูด' : 'เบราว์เซอร์ไม่รองรับเสียง'"
+        :disabled="!voiceSupported"
+        @click="toggleMic"
+      >
+        🎤
+      </button>
+      <button
+        class="round-btn send"
+        :disabled="busy || (!input.trim() && !photo)"
+        title="ส่ง"
+        @click="send()"
+      >
+        ➤
+      </button>
+    </footer>
 
-        <!-- Recent items -->
-        <section>
-          <div class="row-between" style="margin-bottom:12px">
-            <h2 class="section-title">📦 เข้าคลังล่าสุด</h2>
-            <input v-model="query" class="input" style="max-width:220px" placeholder="ค้นหา…" />
-          </div>
-          <div class="grid grid-3">
-            <ItemCard v-for="it in recent" :key="it.id" :item="it" />
-          </div>
-          <div v-if="!recent.length" class="card muted" style="text-align:center; padding:40px">
-            ยังไม่มีของในคลัง — <NuxtLink to="/capture">เริ่มถ่ายรูป</NuxtLink>
-          </div>
-          <div style="margin-top:12px; text-align:center">
-            <NuxtLink to="/inventory" class="btn">ดูคลังทั้งหมด ({{ totalItems }}) →</NuxtLink>
-          </div>
-        </section>
-      </div>
-
-      <aside>
-        <!-- Ask Diamond Brain -->
-        <section class="card" style="margin-bottom:18px">
-          <h2 class="section-title" style="margin-bottom:10px">💎 ถามสมองเพชร</h2>
-          <div class="row" style="gap:8px">
-            <input v-model="question" class="input" placeholder="เช่น อะไรใกล้วันหมดอายุ?" @keyup.enter="ask" />
-            <button class="btn btn-primary" :disabled="asking" @click="ask">{{ asking ? '…' : 'ถาม' }}</button>
-          </div>
-          <div v-if="answer" class="answer-box">
-            <div style="font-weight:700">{{ answer.answer }}</div>
-            <ul v-if="answer.facts.length" class="facts">
-              <li v-for="(f, i) in answer.facts.slice(0, 8)" :key="i">{{ f }}</li>
-            </ul>
-          </div>
-          <div class="small faint" style="margin-top:10px">
-            ลองถาม: "อะไรอยู่ไหน" · "ใกล้วันหมดอายุ" · "สรุปคลัง"
-          </div>
-        </section>
-
-        <!-- Activity feed real-time -->
-        <section class="card">
-          <div class="row" style="margin-bottom:12px">
-            <h2 class="section-title">⚡ สมองกำลังทำอะไร</h2>
-            <span class="live-dot" :class="{ off: !connected }" />
-          </div>
-          <div class="feed">
-            <div v-for="a in activity" :key="a.id" class="feed-item new-item">
-              <span class="feed-dot" :style="{ background: brains.find((b) => b.id === a.brain)?.color ?? 'var(--text-faint)' }" />
-              <div>
-                <div class="small">{{ a.text }}</div>
-                <div class="faint" style="font-size:11px">{{ timeAgo(a.at) }} · {{ a.brain }}</div>
-              </div>
-            </div>
-            <div v-if="!activity.length" class="faint small">รอเหตุการณ์จากสมอง…</div>
-          </div>
-        </section>
-      </aside>
+    <!-- ทางลัด -->
+    <div class="quick-row">
+      <button v-for="q in quick" :key="q.label" class="quick" @click="q.text ? send(q.text) : textInput?.focus()">
+        {{ q.icon }} {{ q.label }}
+      </button>
     </div>
   </div>
 </template>
 
 <style scoped>
-.page-title { font-size: 27px; font-weight: 800; margin: 0; }
-.alert-card {
-  background: #2b170d; border: 1px solid #7c2d12; border-radius: 12px;
-  padding: 12px 14px; margin-bottom: 14px;
+.chat {
+  display: flex; flex-direction: column;
+  height: calc(100dvh - 140px);
+  max-width: 760px; margin: 0 auto;
+  background: var(--bg);
 }
-.alert-btn { border-color: #9a3412; color: #fdba74; background: #3b1d0a; flex-shrink: 0; }
-@media (max-width: 640px) {
-  .alert-card .row { flex-wrap: wrap; }
-  .alert-btn { width: 100%; }
+.chat-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 4px 12px; border-bottom: 1px solid var(--border);
 }
-.section-title { font-size: 16px; font-weight: 700; margin: 0; }
-.layout { display: grid; grid-template-columns: 1fr 340px; gap: 18px; align-items: start; }
-@media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
-@media (max-width: 640px) {
-  .stats { grid-template-columns: 1fr 1fr !important; gap: 10px; }
-  .stats :deep(.stat-value) { font-size: 22px; }
-  .stats :deep(.stat-icon) { width: 38px; height: 38px; font-size: 19px; }
-  .brains { grid-template-columns: repeat(3, 1fr) !important; }
-  .brain-emoji { font-size: 22px; }
-  .brain-short { font-size: 11px; }
-  .brain-stat { font-size: 9.5px; }
-  .section-title { font-size: 15px; }
-  .grid-3 { grid-template-columns: repeat(2, 1fr) !important; gap: 10px; }
-  .answer-box { font-size: 14px; }
+.avatar {
+  width: 38px; height: 38px; border-radius: 11px; flex-shrink: 0;
+  background: var(--panel-2); border: 1px solid var(--border-2);
+  display: grid; place-items: center; font-size: 20px;
 }
-.brains { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
-@media (max-width: 1100px) { .brains { grid-template-columns: repeat(3, 1fr); } }
-@media (max-width: 640px) { .brains { grid-template-columns: repeat(2, 1fr); } }
-.brain-tile {
-  position: relative; background: var(--bg-2); border: 1px solid var(--border);
-  border-radius: 12px; padding: 12px 10px; text-align: center;
+.chat-body {
+  flex: 1; overflow-y: auto; padding: 16px 4px 8px;
+  display: flex; flex-direction: column; gap: 14px;
+  overscroll-behavior: contain;
 }
-.brain-tile .live-dot { position: absolute; top: 8px; right: 8px; width: 7px; height: 7px; }
-.brain-emoji { font-size: 26px; }
-.brain-short { font-weight: 700; font-size: 12px; margin-top: 4px; }
-.brain-stat { font-size: 10px; margin-top: 2px; line-height: 1.3; }
-.wh-row { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
-.answer-box {
-  margin-top: 12px; padding: 12px; border-radius: 10px;
-  background: var(--bg-2); border: 1px solid var(--border-2);
+.bubble-row { display: flex; gap: 8px; align-items: flex-end; }
+.bubble-row.user { justify-content: flex-end; }
+.mini-avatar {
+  width: 26px; height: 26px; border-radius: 8px; flex-shrink: 0;
+  background: var(--panel-2); border: 1px solid var(--border);
+  display: grid; place-items: center; font-size: 13px;
 }
-.facts { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: var(--text-dim); }
-.facts li { margin-bottom: 3px; }
-.feed { display: flex; flex-direction: column; gap: 10px; max-height: 380px; overflow-y: auto; }
-.feed-item { display: flex; gap: 9px; align-items: flex-start; }
-.feed-dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; flex-shrink: 0; }
+.bubble {
+  max-width: 82%; padding: 11px 14px; border-radius: 16px;
+  font-size: 14.5px; line-height: 1.55;
+  border: 1px solid var(--border);
+}
+.bubble.brain {
+  background: var(--panel); border-bottom-left-radius: 5px;
+}
+.bubble.user {
+  background: #0c2a33; border-color: #155e75; border-bottom-right-radius: 5px;
+}
+.bubble.listening { display: flex; align-items: center; gap: 10px; }
+.bubble-photo {
+  display: block; width: 100%; max-width: 240px; border-radius: 10px;
+  margin-bottom: 8px; border: 1px solid var(--border-2);
+}
+.bubble-items { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.bi {
+  display: flex; gap: 9px; align-items: center;
+  background: var(--bg-2); border: 1px solid var(--border);
+  border-radius: 10px; padding: 7px 9px; color: inherit;
+}
+.bi:hover { border-color: var(--border-2); text-decoration: none; }
+.bi-photo { width: 34px; height: 34px; border-radius: 7px; object-fit: cover; flex-shrink: 0; }
+.bi-empty { display: grid; place-items: center; background: var(--panel-2); font-size: 15px; }
+.bi-text { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
+.bi-text small { color: var(--text-dim); font-size: 11.5px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chip-btn {
+  background: var(--bg-2); border: 1px solid var(--border-2); color: var(--text);
+  border-radius: 999px; padding: 6px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
+.chip-btn:hover { border-color: var(--cyan); color: var(--cyan); }
+
+/* typing / wave */
+.typing { display: inline-flex; gap: 4px; }
+.typing i {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint);
+  animation: bounce 1.2s infinite;
+}
+.typing i:nth-child(2) { animation-delay: .15s; }
+.typing i:nth-child(3) { animation-delay: .3s; }
+@keyframes bounce { 0%,60%,100% { transform: translateY(0); opacity: .5; } 30% { transform: translateY(-4px); opacity: 1; } }
+.wave { display: inline-flex; align-items: center; gap: 3px; height: 18px; }
+.wave i {
+  width: 3px; border-radius: 2px; background: var(--cyan);
+  animation: wave 1s infinite ease-in-out;
+}
+.wave i:nth-child(1) { height: 7px; }
+.wave i:nth-child(2) { height: 14px; animation-delay: .1s; }
+.wave i:nth-child(3) { height: 18px; animation-delay: .2s; }
+.wave i:nth-child(4) { height: 10px; animation-delay: .3s; }
+@keyframes wave { 0%,100% { transform: scaleY(.5); } 50% { transform: scaleY(1); } }
+
+/* composer */
+.composer {
+  display: flex; align-items: center; gap: 7px;
+  padding: 10px 0 calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+}
+.round-btn {
+  width: 42px; height: 42px; border-radius: 50%; flex-shrink: 0;
+  background: var(--panel-2); border: 1px solid var(--border-2);
+  display: grid; place-items: center; font-size: 17px; cursor: pointer; color: var(--text);
+}
+.round-btn:hover { border-color: var(--cyan); }
+.round-btn.mic.active {
+  background: #7f1d1d; border-color: var(--red); color: #fff;
+  animation: micpulse 1.2s infinite;
+}
+@keyframes micpulse { 0%,100% { box-shadow: 0 0 0 0 rgba(239,68,68,.5); } 50% { box-shadow: 0 0 0 10px rgba(239,68,68,0); } }
+.round-btn.mic:disabled { opacity: .4; }
+.round-btn.send { background: var(--cyan); border-color: var(--cyan); color: #06202a; font-weight: 800; }
+.round-btn.send:disabled { opacity: .35; }
+.chat-input {
+  flex: 1; min-width: 0; height: 42px; border-radius: 21px;
+  border: 1px solid var(--border-2); background: var(--bg-2);
+  color: var(--text); padding: 0 16px; font-size: 16px; outline: none;
+}
+.chat-input:focus { border-color: var(--cyan); }
+
+.quick-row {
+  display: flex; gap: 7px; padding: 0 0 calc(8px + env(safe-area-inset-bottom));
+  overflow-x: auto;
+}
+.quick {
+  background: var(--panel); border: 1px solid var(--border); color: var(--text-dim);
+  border-radius: 999px; padding: 6px 13px; font-size: 12.5px; font-weight: 600;
+  white-space: nowrap; cursor: pointer;
+}
+.quick:hover { color: var(--text); border-color: var(--border-2); }
+
+/* photo preview */
+.photo-preview {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px; margin-bottom: 8px;
+  background: var(--panel); border: 1px solid var(--border-2); border-radius: 12px;
+}
+.photo-preview img { width: 52px; height: 52px; object-fit: cover; border-radius: 9px; }
+.pp-info { flex: 1; }
+
+/* camera overlay */
+.camera-overlay {
+  position: fixed; inset: 0; z-index: 100; background: #000;
+  display: flex; flex-direction: column;
+}
+.camera-video { flex: 1; width: 100%; object-fit: cover; }
+.camera-ui {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: flex-end; padding: 24px 20px calc(30px + env(safe-area-inset-bottom));
+  gap: 14px;
+}
+.cam-close {
+  position: absolute; top: calc(14px + env(safe-area-inset-top)); left: 14px;
+  width: 40px; height: 40px; border-radius: 50%;
+  background: rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.25);
+  color: #fff; font-size: 17px; cursor: pointer;
+}
+.shutter {
+  width: 72px; height: 72px; border-radius: 50%;
+  background: rgba(255,255,255,.18); border: 3px solid #fff;
+  display: grid; place-items: center; cursor: pointer;
+}
+.shutter span { width: 56px; height: 56px; border-radius: 50%; background: #fff; display: block; }
+.shutter:active span { transform: scale(.92); }
+.cam-hint {
+  color: #fff; font-size: 13px; font-weight: 600;
+  background: rgba(0,0,0,.5); padding: 6px 14px; border-radius: 999px;
+}
+
+/* มือถือ: เต็มจอ ไม่มี padding ของ layout */
+@media (max-width: 820px) {
+  .chat { height: calc(100dvh - 160px - env(safe-area-inset-bottom)); }
+}
 </style>

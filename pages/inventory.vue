@@ -64,9 +64,15 @@ async function confirmRemove() {
     <header class="row-between" style="margin-bottom:20px; flex-wrap:wrap; gap:12px">
       <div>
         <h1 class="page-title">📦 คลังของทั้งหมด</h1>
-        <p class="muted" style="margin:4px 0 0">{{ filtered.length }} / {{ items.length }} รายการ · real-time</p>
+        <p class="muted" style="margin:4px 0 0">
+          {{ filtered.length }} / {{ items.length }} รายการ · real-time
+          <br /><span class="small faint">💡 อยากย้ายหรือหาของเร็ว ๆ — พูดกับสมองได้เลย</span>
+        </p>
       </div>
-      <NuxtLink to="/capture" class="btn btn-primary">📸 เพิ่มของ</NuxtLink>
+      <div class="row" style="gap:8px">
+        <NuxtLink to="/" class="btn btn-primary">💬 พูดกับสมอง</NuxtLink>
+        <NuxtLink to="/boxes" class="btn">🗃️ กล่อง</NuxtLink>
+      </div>
     </header>
 
     <!-- Filters -->
