@@ -108,8 +108,22 @@ function timeAgo(iso: string) {
       </div>
     </header>
 
+    <!-- แจ้งเตือนของใกล้หมดอายุ -->
+    <div v-if="expiringSoon.length" class="alert-card">
+      <div class="row" style="align-items:flex-start; gap:10px">
+        <span style="font-size:20px">⏰</span>
+        <div style="flex:1">
+          <div style="font-weight:800; font-size:14px">ต้องจัดการ {{ expiringSoon.length }} รายการ</div>
+          <div class="small" style="color:#fdba74">
+            {{ expiringSoon.slice(0, 3).map((i) => i.name).join(' · ') }}{{ expiringSoon.length > 3 ? ` และอีก ${expiringSoon.length - 3}` : '' }}
+          </div>
+        </div>
+        <NuxtLink to="/inventory?status=expiring" class="btn small alert-btn">ดูทั้งหมด</NuxtLink>
+      </div>
+    </div>
+
     <!-- Stats -->
-    <div class="grid grid-4" style="margin-bottom:18px">
+    <div class="grid grid-4 stats" style="margin-bottom:18px">
       <StatCard icon="📦" label="รายการทั้งหมด" :value="totalItems" :sub="`${totalUnits} ชิ้นรวม`" />
       <StatCard icon="🌱" label="ความสดเฉลี่ย" :value="`${avgFreshness}%`" sub="ใหม่ = 100%" />
       <StatCard icon="⏰" label="ใกล้/หมดอายุ" :value="expiringSoon.length" sub="ต้องจัดการ" accent="#f87171" />
@@ -207,9 +221,30 @@ function timeAgo(iso: string) {
 
 <style scoped>
 .page-title { font-size: 27px; font-weight: 800; margin: 0; }
+.alert-card {
+  background: #2b170d; border: 1px solid #7c2d12; border-radius: 12px;
+  padding: 12px 14px; margin-bottom: 14px;
+}
+.alert-btn { border-color: #9a3412; color: #fdba74; background: #3b1d0a; flex-shrink: 0; }
+@media (max-width: 640px) {
+  .alert-card .row { flex-wrap: wrap; }
+  .alert-btn { width: 100%; }
+}
 .section-title { font-size: 16px; font-weight: 700; margin: 0; }
 .layout { display: grid; grid-template-columns: 1fr 340px; gap: 18px; align-items: start; }
 @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } }
+@media (max-width: 640px) {
+  .stats { grid-template-columns: 1fr 1fr !important; gap: 10px; }
+  .stats :deep(.stat-value) { font-size: 22px; }
+  .stats :deep(.stat-icon) { width: 38px; height: 38px; font-size: 19px; }
+  .brains { grid-template-columns: repeat(3, 1fr) !important; }
+  .brain-emoji { font-size: 22px; }
+  .brain-short { font-size: 11px; }
+  .brain-stat { font-size: 9.5px; }
+  .section-title { font-size: 15px; }
+  .grid-3 { grid-template-columns: repeat(2, 1fr) !important; gap: 10px; }
+  .answer-box { font-size: 14px; }
+}
 .brains { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; }
 @media (max-width: 1100px) { .brains { grid-template-columns: repeat(3, 1fr); } }
 @media (max-width: 640px) { .brains { grid-template-columns: repeat(2, 1fr); } }

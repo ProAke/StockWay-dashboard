@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0f141b"/>
+  <rect x="16" y="16" width="480" height="480" rx="98" fill="none" stroke="#22303f" stroke-width="4"/>
+  <!-- กล่อง/คลัง -->
+  <g transform="translate(256 268)">
+    <path d="M-140 -30 L0 -108 L140 -30 L140 118 L0 196 L-140 118 Z" fill="#131a23" stroke="#2c3f52" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M-140 -30 L0 48 L140 -30" fill="none" stroke="#2c3f52" stroke-width="8" stroke-linejoin="round"/>
+    <path d="M0 48 L0 196" fill="none" stroke="#2c3f52" stroke-width="6"/>
+    <!-- เพชรเรืองแสง -->
+    <path d="M0 -78 L52 -34 L0 62 L-52 -34 Z" fill="#22d3ee"/>
+    <path d="M0 -78 L52 -34 L0 -18 L-52 -34 Z" fill="#67e8f9"/>
+    <path d="M0 -18 L52 -34 L0 62 Z" fill="#a78bfa"/>
+  </g>
+  <!-- จุดสมอง -->
+  <circle cx="128" cy="112" r="14" fill="#a78bfa"/>
+  <circle cx="384" cy="112" r="10" fill="#34d399"/>
+  <circle cx="392" cy="392" r="9" fill="#22d3ee"/>
+</svg>

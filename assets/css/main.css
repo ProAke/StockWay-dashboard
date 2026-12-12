@@ -129,3 +129,36 @@ button, input, select, textarea {
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--border-2); border-radius: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+
+/* ─────────────────────────────────────────────
+   Mobile / PWA (vivo Y20 · Android · iOS)
+   ───────────────────────────────────────────── */
+@media (max-width: 820px) {
+  html, body { font-size: 15px; }
+
+  /* ปุ่มแตะง่ายขึ้น (ขั้นต่ำ 44px ตาม guideline Android) */
+  .btn { padding: 11px 16px; min-height: 44px; justify-content: center; }
+  .btn.small { min-height: 36px; padding: 7px 12px; }
+  .input, select.input, textarea.input { padding: 11px 12px; min-height: 44px; font-size: 16px; }
+  .card { padding: 14px; border-radius: 12px; }
+
+  /* หัวข้อหน้า: ลดขนาด + ปุ่มเต็มความกว้าง */
+  .page-title { font-size: 21px !important; }
+  .row-between { flex-wrap: wrap; }
+
+  /* ปิด hover ยกการ์ดบนจอสัมผัส */
+  .item-card:hover { transform: none; }
+
+  /* ปุ่ม/ชิปในโมดัล */
+  .overlay { padding: 12px; align-items: flex-end; }
+  .modal { max-width: 100%; }
+
+  /* ป้องกันการซูมเมื่อโฟกัส input บน iOS (font ≥16px ด้านบน) */
+  textarea.input { min-height: 80px; }
+}
+
+/* Safe area (รอยบาก / แถบนำทาง gesture) */
+@supports (padding: max(0px)) {
+  .sidebar { padding-top: max(20px, env(safe-area-inset-top)); }
+}

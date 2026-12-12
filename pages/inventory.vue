@@ -5,11 +5,12 @@ useHead({ title: 'คลังของ — StockWay' })
 
 const { items, loaded, refresh, move, remove } = useInventory()
 const router = useRouter()
+const route = useRoute()
 
 const q = ref('')
 const category = ref('')
 const warehouse = ref('')
-const status = ref('')
+const status = ref(String(route.query.status ?? ''))
 const sort = ref('newest')
 
 const { data } = await useAsyncData('inventory-page', () => $fetch<{ items: ItemView[] }>('/api/items'))
@@ -96,7 +97,7 @@ async function confirmRemove() {
       </select>
     </div>
 
-    <div v-if="filtered.length" class="grid grid-3">
+    <div v-if="filtered.length" class="grid grid-3 items-grid">
       <div v-for="it in filtered" :key="it.id" class="wrap">
         <ItemCard :item="it" />
         <div class="actions">
@@ -154,8 +155,18 @@ async function confirmRemove() {
 .page-title { font-size: 27px; font-weight: 800; margin: 0; }
 .filters { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr 1fr; gap: 10px; margin-bottom: 18px; }
 @media (max-width: 1100px) { .filters { grid-template-columns: 1fr 1fr; } }
-@media (max-width: 640px) { .filters { grid-template-columns: 1fr; } }
+@media (max-width: 640px) {
+  .filters { grid-template-columns: 1fr; gap: 8px; }
+  .filters .input { min-height: 42px; }
+}
 .wrap { position: relative; display: flex; flex-direction: column; }
+@media (max-width: 640px) {
+  .items-grid { grid-template-columns: 1fr 1fr !important; gap: 10px; }
+  .items-grid :deep(.item-name) { font-size: 14px; }
+  .items-grid :deep(.thumb) { width: 100%; height: 76px; }
+  .items-grid :deep(.item-card) { padding: 10px; }
+  .actions .btn { padding: 5px 8px; font-size: 12px; min-height: 34px; }
+}
 .actions { display: flex; gap: 8px; margin-top: 8px; }
 .actions .btn { flex: 1; justify-content: center; padding: 6px 10px; font-size: 13px; }
 .overlay {

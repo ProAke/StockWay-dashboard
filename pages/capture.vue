@@ -3,7 +3,7 @@ import type { RecognizeDraft, ItemLocation } from '#shared/types'
 
 useHead({ title: 'ถ่ายรูปเข้าคลัง — StockWay' })
 
-const { create } = useInventory()
+const { create, online, pending } = useInventory()
 
 const videoEl = ref<HTMLVideoElement | null>(null)
 const canvasEl = ref<HTMLCanvasElement | null>(null)
@@ -11,7 +11,7 @@ const photo = ref('')
 const cameraError = ref('')
 const cameraOn = ref(false)
 const busy = ref(false)
-const savedItem = ref<{ id: string; name: string } | null>(null)
+const savedItem = ref<{ id: string; name: string; offline?: boolean } | null>(null)
 
 const draft = ref<RecognizeDraft | null>(null)
 const hint = ref('')
@@ -21,22 +21,74 @@ const extra = reactive({ quantity: 1, notes: '' })
 const { items } = useInventory()
 const warehouses = computed(() => [...new Set(items.value.map((i) => i.location.warehouse))])
 
+const isSecureContextOk = computed(
+  () =>
+    import.meta.client &&
+    (window.isSecureContext || ['localhost', '127.0.0.1'].includes(window.location.hostname))
+)
+
+// กล้องหน้า/หลัง (vivo Y20 มีทั้งคู่) — จำค่าไว้ใน localStorage
+const facing = ref<'environment' | 'user'>('environment')
+onMounted(() => {
+  try {
+    const saved = localStorage.getItem('sw-camera-facing')
+    if (saved === 'user' || saved === 'environment') facing.value = saved
+  } catch {
+    /* ignore */
+  }
+})
+
 async function startCamera() {
   cameraError.value = ''
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment', width: { ideal: 1280 } },
-      audio: false,
-    })
-    if (videoEl.value) {
-      videoEl.value.srcObject = stream
-      await videoEl.value.play()
-      cameraOn.value = true
-    }
-  } catch (e: any) {
+  if (!navigator.mediaDevices?.getUserMedia) {
     cameraError.value =
-      'เปิดกล้องไม่ได้: ' + (e?.message ?? e) + ' — ตรวจสอบสิทธิ์กล้องในเบราว์เซอร์ หรืออัปโหลดรูปแทน'
+      'เบราว์เซอร์นี้ไม่รองรับกล้องในเว็บ — ใช้ปุ่ม “อัปโหลด / ถ่ายจากแอปกล้อง” แทนได้เลย'
+    return
   }
+  if (!isSecureContextOk.value) {
+    cameraError.value = 'กล้องใช้ได้เฉพาะ https หรือ localhost — ตอนนี้ใช้ปุ่มอัปโหลดรูปแทนได้'
+    return
+  }
+
+  // ลองไล่จากต้องการมาก → น้อย (vivo Y20 / Android บางรุ่นเข้มงวดเรื่อง constraint)
+  const attempts: MediaStreamConstraints[] = [
+    {
+      video: {
+        facingMode: { ideal: facing.value },
+        width: { ideal: 1280 },
+        height: { ideal: 960 },
+      },
+      audio: false,
+    },
+    { video: { facingMode: facing.value }, audio: false },
+    { video: true, audio: false },
+  ]
+
+  let lastErr: any = null
+  for (const constraints of attempts) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(constraints)
+      if (videoEl.value) {
+        videoEl.value.srcObject = stream
+        videoEl.value.setAttribute('playsinline', 'true')
+        videoEl.value.setAttribute('autoplay', 'true')
+        await videoEl.value.play()
+        cameraOn.value = true
+        cameraError.value = ''
+        return
+      }
+    } catch (e) {
+      lastErr = e
+    }
+  }
+
+  const name = lastErr?.name ?? ''
+  cameraError.value =
+    name === 'NotAllowedError'
+      ? 'ยังไม่ได้อนุญาตกล้อง — แตะไอคอน 🔒 ข้างแถบที่อยู่ Chrome แล้วเปิดสิทธิ์ “กล้อง”'
+      : name === 'NotFoundError'
+        ? 'ไม่พบกล้องบนเครื่องนี้ — ใช้ปุ่มอัปโหลดรูปแทนได้'
+        : 'เปิดกล้องไม่ได้: ' + (lastErr?.message ?? lastErr) + ' — ใช้ปุ่มอัปโหลดรูปแทนได้'
 }
 
 function stopCamera() {
@@ -45,6 +97,23 @@ function stopCamera() {
   if (videoEl.value) videoEl.value.srcObject = null
   cameraOn.value = false
 }
+
+/** สลับกล้องหน้า/หลัง แล้วเปิดใหม่ */
+async function switchCamera() {
+  facing.value = facing.value === 'environment' ? 'user' : 'environment'
+  try {
+    localStorage.setItem('sw-camera-facing', facing.value)
+  } catch {
+    /* ignore */
+  }
+  if (cameraOn.value) {
+    stopCamera()
+    await nextTick()
+    await startCamera()
+  }
+}
+
+const facingLabel = computed(() => (facing.value === 'environment' ? 'หลัง' : 'หน้า'))
 
 /** จับสีเด่นจากภาพ (คืนชื่อสีพื้นฐาน) */
 function dominantColorName(dataUrl: string): Promise<string> {
@@ -147,7 +216,11 @@ async function save() {
       notes: extra.notes,
       location: { ...location },
     })
-    savedItem.value = { id: item.id, name: item.name }
+    savedItem.value = {
+      id: item.id,
+      name: item.name,
+      offline: item.id.startsWith('local_'),
+    }
     draft.value = null
     photo.value = ''
   } finally {
@@ -163,6 +236,13 @@ function reset() {
   extra.notes = ''
 }
 
+onMounted(() => {
+  // Android: หยุดกล้องเมื่อสลับแอป แล้วกลับมาเปิดเองไม่ได้ (ต้องให้ผู้ใช้กด)
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && cameraOn.value) stopCamera()
+  })
+})
+
 onBeforeUnmount(stopCamera)
 </script>
 
@@ -173,12 +253,23 @@ onBeforeUnmount(stopCamera)
       <p class="muted" style="margin:4px 0 0">
         ใช้กล้องจาก Chrome / เบราว์เซอร์ หรืออัปโหลดรูป → สมองตาระบุของ → จำตำแหน่งเข้าคลัง
       </p>
+      <div v-if="!online || pending.length" class="row small" style="margin-top:8px; flex-wrap:wrap">
+        <span v-if="!online" class="chip" style="color:var(--orange); border-color:#7c2d12">📡 ออฟไลน์ — บันทึกในเครื่องก่อน</span>
+        <span v-if="pending.length" class="chip" style="color:var(--cyan); border-color:#155e75">
+          ⏳ รอซิงก์ {{ pending.length }} รายการ
+        </span>
+      </div>
     </header>
 
     <div v-if="savedItem" class="card saved-card">
-      <div style="font-size:40px">✅</div>
-      <h2 style="margin:6px 0">บันทึกเข้าคลังแล้ว!</h2>
-      <p class="muted" style="margin-top:0">"{{ savedItem.name }}" ถูกเก็บพร้อมตำแหน่งและประวัติแล้ว</p>
+      <div style="font-size:40px">{{ savedItem.offline ? '📥' : '✅' }}</div>
+      <h2 style="margin:6px 0">{{ savedItem.offline ? 'บันทึกไว้ในเครื่องแล้ว' : 'บันทึกเข้าคลังแล้ว!' }}</h2>
+      <p class="muted" style="margin-top:0">
+        "{{ savedItem.name }}" ถูกเก็บพร้อมตำแหน่งและประวัติแล้ว
+        <template v-if="savedItem.offline">
+          <br />ตอนนี้ออฟไลน์ — ระบบจะซิงก์เข้าคลังให้อัตโนมัติเมื่อกลับมาออนไลน์
+        </template>
+      </p>
       <div class="row" style="justify-content:center">
         <NuxtLink :to="`/item/${savedItem.id}`" class="btn">ดูรายละเอียด</NuxtLink>
         <button class="btn btn-primary" @click="reset">ถ่ายรายการต่อไป</button>
@@ -209,20 +300,21 @@ onBeforeUnmount(stopCamera)
 
         <p v-if="cameraError" class="small" style="color:var(--red)">{{ cameraError }}</p>
 
-        <div class="row" style="margin-top:12px; flex-wrap:wrap">
+        <div class="cam-actions">
           <template v-if="!photo">
-            <button v-if="cameraOn" class="btn btn-primary" :disabled="busy" @click="snap">
+            <button v-if="cameraOn" class="btn btn-primary grow" :disabled="busy" @click="snap">
               {{ busy ? '⏳ กำลังวิเคราะห์…' : '📸 ถ่าย + ให้สมองดู' }}
             </button>
+            <button v-if="cameraOn" class="btn" @click="switchCamera">🔄 กล้อง{{ facingLabel }}</button>
             <button v-if="cameraOn" class="btn" @click="stopCamera">ปิดกล้อง</button>
-            <label class="btn">
-              🖼 อัปโหลดรูป
+            <label class="btn grow">
+              🖼 อัปโหลด / ถ่ายจากแอปกล้อง
               <input type="file" accept="image/*" capture="environment" style="display:none" @change="onFile" />
             </label>
           </template>
           <template v-else>
-            <button class="btn" :disabled="busy" @click="reset">↩ ถ่ายใหม่</button>
-            <button class="btn" :disabled="busy" @click="analyzeAgain">🔄 ให้สมองดูอีกครั้ง</button>
+            <button class="btn grow" :disabled="busy" @click="reset">↩ ถ่ายใหม่</button>
+            <button class="btn grow" :disabled="busy" @click="analyzeAgain">🔄 ให้สมองดูอีกครั้ง</button>
           </template>
         </div>
       </section>
@@ -321,7 +413,15 @@ onBeforeUnmount(stopCamera)
 }
 .video { width: 100%; height: 100%; object-fit: cover; display: none; }
 .video.show { display: block; }
-.cam-placeholder { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 6px; text-align: center; }
+.cam-placeholder { position: absolute; inset: 0; display: grid; place-items: center; align-content: center; gap: 6px; text-align: center; padding: 12px; }
+.grow { flex: 1; }
+.cam-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+@media (max-width: 820px) {
+  .cam-box { aspect-ratio: 3 / 4; }
+  .cam-actions { flex-direction: column; gap: 10px; }
+  .cam-actions .btn { width: 100%; }
+  .layout { gap: 12px; }
+}
 .saved-card { text-align: center; padding: 44px 20px; max-width: 620px; margin: 40px auto; }
 .draft-box { background: var(--bg-2); border: 1px solid var(--border-2); border-radius: 12px; padding: 14px; }
 .fake-drop { text-align: center; padding: 30px 10px; }
