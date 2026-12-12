@@ -20,12 +20,19 @@
 | ⚡ **Real-time** | SSE (`/api/events`) อัปเดตทุกหน้าจอทันทีเมื่อสมองทำงาน |
 | 💎 **Diamond Brain** | ถาม-ตอบภาพรวมคลังเป็นภาษาไทย |
 | 🌐 **ทุก OS** | รันเป็น web service — เปิดจากเบราว์เซอร์เครื่องไหนก็ได้ |
+| 📱 **PWA มือถือ** | ติดตั้งลงหน้าจอโฮม Android/iPhone · กล้อง · เต็มจอ · ออฟไลน์ได้ |
 
 ## 🚀 เริ่มใช้งาน
 
 ```bash
 npm install --legacy-peer-deps
 npm run dev
+```
+
+เพื่อใช้บนมือถือในวง LAN ให้ตั้ง URL สาธารณะ (ใช้สร้าง QR):
+
+```bash
+NUXT_PUBLIC_PUBLIC_APP_URL=https://stockway.example.com npm run dev
 ```
 
 เปิด http://localhost:3000
@@ -39,6 +46,47 @@ npm run dev
 npm run build
 node .output/server/index.mjs
 ```
+
+## 📱 ใช้บนมือถือ Android / vivo Y20 (PWA — ไม่ต้องลง APK)
+
+StockWay เป็น **PWA (Progressive Web App)** ติดตั้งลงมือถือได้เหมือนแอปจริง — มีไอคอนบนหน้าจอโฮม
+เปิดเต็มจอ ไม่มีแถบที่อยู่เว็บ ใช้กล้องได้ และเก็บข้อมูลในเครื่องเพื่อใช้งานต่อเมื่อสัญญาณหลุด
+
+### ขั้นตอนบน vivo Y20 (Android + Chrome)
+
+1. เปิด StockWay ด้วย **Chrome** (ต้องเป็น `https://…` — กล้องทำงานเฉพาะ secure context)
+2. แตะเมนู **⋮** มุมขวาบน → **“ติดตั้งแอป”** (หรือ “เพิ่มไปที่หน้าจอหลัก”)
+3. เปิดจากไอคอน **StockWay** บนหน้าจอโฮม — ใช้งานได้เลย
+4. ครั้งแรกที่กด 📸 เปิดกล้อง ให้อนุญาตสิทธิ์ **กล้อง** ให้ Chrome
+
+> หน้า **/install** ในแอปมี QR ให้สแกนจากเครื่องอื่น + ขั้นตอนแบบทีละสเต็ป
+
+### สิ่งที่ปรับมาเพื่อมือถือ
+- **แถบล่าง (bottom nav)** 5 ช่อง + ปุ่มถ่ายรูป FAB กลางจอ — กดด้วยนิ้วโป้งได้
+- **ปุ่ม/ช่องกรอกขนาด ≥ 44px** และฟอนต์ 16px กัน iOS/Android ซูมเอง
+- **กล้อง** ไล่ลอง constraint 3 ระดับ (`facingMode: environment` → fallback) + ข้อความบอกสาเหตุเมื่อถูกปฏิเสธสิทธิ์
+- **ออฟไลน์**: เก็บคลังสำเนาล่าสุดใน `localStorage`, บันทึกของใหม่ตอนไม่มีเน็ตเข้าคิว แล้วซิงก์อัตโนมัติเมื่อกลับมาออนไลน์
+- **Service worker**: network-first สำหรับข้อมูลสด, cache-first สำหรับ asset, หน้า `/offline` เป็น fallback
+- **ปลอดภัยกับรอยบาก**: ใช้ `viewport-fit=cover` + `env(safe-area-inset-*)`
+
+### หน้าใหม่
+| หน้า | ใช้ทำอะไร |
+|---|---|
+| `/install` | QR + ขั้นตอนติดตั้งเป็นแอป (แยกคำแนะนำ Android / iPhone) |
+| `/settings` | เวอร์ชัน, สถานะติดตั้ง/เชื่อมต่อ, ปุ่มซิงก์ทันที, ล้างแคชในเครื่อง |
+| `/offline` | หน้า fallback เมื่อไม่มีเน็ต |
+
+### ตัวเลือกเสริม: ทำเป็นไฟล์ APK จริง
+ถ้าต้องการแจกเป็น `.apk` ให้ติดตั้งบนเครื่องโดยตรง ให้ห่อ PWA นี้ด้วย **Bubblewrap** (Google) หรือ **PWABuilder**:
+
+```bash
+npm i -g @bubblewrap/cli
+bubblewrap init --manifest https://<โดเมนของคุณ>/manifest.webmanifest
+bubblewrap build      # ได้ app-release-signed.apk
+```
+
+หรืออัปโหลด URL ไปที่ <https://www.pwabuilder.com> แล้วดาวน์โหลด APK/AAB
+(ต้องมี URL แบบ https ที่เข้าถึงได้จากมือถือ)
 
 ## 🧠 สถาปัตยกรรมสมอง (Brain Core L0–L5)
 
